@@ -239,3 +239,5 @@ jobs:
           /* láthatóság: autó */
           .tm-car .tbtn.top,.tm-foot .tbtn.top{display:flex}
           .tm-car .tbtn.fbtn,.tm-car .tbtn.ebtn,.tm-car .tbtn.hbtn,.tm-car .tbtn.lbtn,.tm-car .tbtn.vbtn,.tm-c
+
+run: gh release upload "$TAG" street-legends.apk --repo "$GITHUB_REPOSITORY" --clobber

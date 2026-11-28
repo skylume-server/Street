@@ -1,7 +1,3 @@
-# Street Legends – Android APK build (GitHub Actions)
-# Hasznalat: 1) ezt a fajlt masold a repoba: .github/workflows/build-apk.yml
-#            2) Releases -> Draft a new release -> huzd ra a jatek zipjet -> Publish release
-#            3) Actions fulon varj ~10 percet; az APK a release-hez kerul (es Artifacts-ba is)
 name: Build Android APK
 
 on:
@@ -22,222 +18,60 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Zip letoltese a release-bol
+      - name: Zipek letoltese
         run: |
           TAG="${{ github.event.release.tag_name }}"
           if [ -z "$TAG" ]; then TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName'); fi
-          [ -n "$TAG" ] || { echo "Nincs release a repoban"; exit 1; }
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --output src.zip --clobber
-          ls -la src.zip
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'street-legends-v*.zip' --pattern 'mobile-layer.zip' --clobber
+          ls -la *.zip
 
-      - name: Mobil projekt osszeallitasa
+      - name: Projekt osszeallitasa
         run: |
-          set -euo pipefail
-          rm -rf _src app && mkdir -p _src app/js app/tools
-          unzip -q src.zip -d _src
-          IDX=$(find _src -maxdepth 4 -name index.html -not -path '*/node_modules/*' | head -1)
-          [ -n "$IDX" ] || { echo "Nem talalhato index.html a zipben"; exit 1; }
-          SRC=$(dirname "$IDX"); echo "Jatek mappa: $SRC"
+          set -e
+          mkdir -p _src _layer app
+          unzip -q street-legends-v*.zip -d _src
+          unzip -q mobile-layer.zip -d _layer
+          SRC=$(dirname "$(find _src -maxdepth 4 -name index.html | head -1)")
+          echo "Jatek mappa: $SRC"
           for f in index.html style.css js vendor assets; do cp -r "$SRC/$f" app/; done
-          cat > app/js/touch.js <<'__SL_EOF__'
-          // Street Legends – érintésvezérlés (Android / Capacitor). Csak érintőképernyős eszközön aktív (vagy ?touch=1).
-          (function () {
-            const isTouch = (matchMedia('(pointer:coarse)').matches && navigator.maxTouchPoints > 0) || /[?&]touch=1/.test(location.search);
-            if (!isTouch) return;
-            document.documentElement.classList.add('touch');
-            const $ = (id) => document.getElementById(id), clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-            const MODES = ['wheel', 'stick', 'tilt'], NAMES = { wheel: 'Kormány + pedálok', stick: 'Joystick', tilt: 'Dőlés (giroszkóp)' };
-            const TU = window.TouchUI = { mode: localStorage.getItem('sl_ctrl') || 'wheel', steer: 0, wheelSteer: 0, tiltSteer: 0, sx: 0, sy: 0, thr: 0, brk: 0, nit: false, hb: false, tiltZero: null, tiltRaw: 0, invert: localStorage.getItem('sl_inv') === '1' };
-            if (!MODES.includes(TU.mode)) TU.mode = 'wheel';
+          cp -r _layer/* app/
+          cd app
+          sed -i 's#<meta name="viewport"[^>]*>#<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">#' index.html
+          sed -i 's#<link rel="stylesheet" href="style.css">#&\n<link rel="stylesheet" href="touch.css">#' index.html
+          sed -i 's#<script src="js/game.js"></script>#&\n<script src="js/touch.js"></script>#' index.html
+          grep -c touch index.html
+          echo '{"name":"street-legends-mobile","version":"0.5.0","private":true,"dependencies":{"@capacitor/core":"^6.2.0","@capacitor/android":"^6.2.0","@capacitor/app":"^6.0.2"},"devDependencies":{"@capacitor/cli":"^6.2.0"}}' > package.json
 
-            // ---- mobil alapbeállítások (alacsony grafika, első indításkor)
-            const mobDefaults = (d) => { if (d && d.settings && !d.settings.mob) { d.settings.mob = true; d.settings.quality = 0; d.settings.shadows = false; } return d; };
-            if (typeof Save !== 'undefined') {
-              const f = Save.fresh.bind(Save), l = Save.load.bind(Save);
-              Save.fresh = () => mobDefaults(f());
-              Save.load = () => { const r = l(); mobDefaults(Save.data); return r; };
-            }
+      - name: Android projekt
+        working-directory: app
+        run: |
+          npm install --no-audit --no-fund
+          node tools/build_mobile.js
+          npx cap add android
+          node tools/patch_android.js
+          npx cap sync android
+          node tools/patch_android.js
 
-            // ---- DOM
-            const root = document.createElement('div'); root.id = 'tc';
-            root.innerHTML = `
-              <div class="ctl tstick" id="tStick"><i class="knob"></i></div>
-              <div class="ctl twheel" id="tWheel"><i class="hub"></i></div>
-              <div class="ctl tbtn big gas" data-hold="gas">GÁZ</div>
-              <div class="ctl tbtn big brk" data-hold="brk">FÉK</div>
-              <div class="ctl tbtn big nit" data-hold="nit">NITRÓ</div>
-              <div class="ctl tbtn big hb" data-hold="hb">KÉZI</div>
-              <div class="ctl tbtn big jump" data-key="Space">UGRÁS</div>
-              <div class="ctl tbtn big sprint" data-key="ShiftLeft">SPRINT</div>
-              <div class="ctl tbtn big fire" data-fire="1">TŰZ</div>
-              <div class="ctl tbtn sm fbtn" data-tap="KeyF">F<small>be/ki</small></div>
-              <div class="ctl tbtn sm ebtn" data-tap="KeyE">E<small>akció</small></div>
-              <div class="ctl tbtn sm qbtn" data-tap="KeyQ">Q<small>fegyver</small></div>
-              <div class="ctl tbtn sm hbtn" data-tap="KeyH" data-horn="1">H<small>duda/vált</small></div>
-              <div class="ctl tbtn sm lbtn" data-tap="KeyL">L<small>fény</small></div>
-              <div class="ctl tbtn sm vbtn" data-tap="KeyV">V<small>kamera</small></div>
-              <div class="ctl tbtn sm rbtn" data-tap="KeyR">R<small>reset</small></div>
-              <div class="ctl tbtn top pbtn" data-tap="Escape">❚❚</div>
-              <div class="ctl tbtn top mbtn" data-tap="KeyM">🗺</div>
-              <div class="ctl tbtn top tbtn2" data-tap="KeyT">📱</div>
-              <div class="ctl tmode" id="tMode"></div>
-              <div class="ctl tcal" id="tCal">⟲ nullázás</div>`;
-            document.body.appendChild(root);
+      - name: APK epitese
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
-            const setMode = (m) => { TU.mode = m; localStorage.setItem('sl_ctrl', m); document.body.dataset.tm = m; $('tMode').textContent = '🎮 ' + NAMES[m]; if (m === 'tilt') { enableTilt(); TU.tiltZero = null; } };
-            $('tMode').addEventListener('pointerdown', (e) => { e.stopPropagation(); const m = MODES[(MODES.indexOf(TU.mode) + 1) % 3]; setMode(m); if (window.UI && UI.toast) UI.toast('Vezetés: ' + NAMES[m]); });
-            $('tCal').addEventListener('pointerdown', (e) => { e.stopPropagation(); TU.tiltZero = TU.tiltRaw; if (window.UI && UI.toast) UI.toast('Dőlés nullázva'); });
+      - name: APK feltoltese
+        run: |
+          cp app/android/app/build/outputs/apk/debug/app-debug.apk street-legends.apk
+          gh release upload "$TAG" street-legends.apk --repo "$GITHUB_REPOSITORY" --clobber
 
-            // ---- gombok
-            const press = (code) => { try { Input.press(code, { shiftKey: false }); } catch (e) {} };
-            root.querySelectorAll('.tbtn').forEach((b) => {
-              const d = b.dataset, active = new Set();
-              const down = (e) => { e.preventDefault(); e.stopPropagation(); b.setPointerCapture(e.pointerId); active.add(e.pointerId); b.classList.add('on');
-                if (d.tap) { press(d.tap); } if (d.key) G.keysDown[d.key] = true; if (d.fire) G.shootHeld = true;
-                if (d.hold === 'gas') TU.thr = 1; if (d.hold === 'brk') TU.brk = 1; if (d.hold === 'nit') TU.nit = true; if (d.hold === 'hb') TU.hb = true; };
-              const up = (e) => { active.delete(e.pointerId); if (active.size) return; b.classList.remove('on');
-                if (d.key) G.keysDown[d.key] = false; if (d.fire) G.shootHeld = false; if (d.horn && G.audio) G.audio.horn(false);
-                if (d.hold === 'gas') TU.thr = 0; if (d.hold === 'brk') TU.brk = 0; if (d.hold === 'nit') TU.nit = false; if (d.hold === 'hb') TU.hb = false; };
-              b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('lostpointercapture', up);
-            });
-
-            // ---- joystick (gyalog: WASD, autó/joystick mód: kormány + gáz/fék)
-            const stick = $('tStick'), knob = stick.firstElementChild; let sid = null;
-            const stickMove = (e) => { const r = stick.getBoundingClientRect(), R = r.width / 2; let x = (e.clientX - (r.left + R)) / R, y = (e.clientY - (r.top + R)) / R; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; }
-              knob.style.transform = `translate(${x * R * 0.55}px,${y * R * 0.55}px)`; TU.sx = x; TU.sy = -y; };
-            const stickEnd = () => { sid = null; TU.sx = 0; TU.sy = 0; knob.style.transform = ''; };
-            stick.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); stick.setPointerCapture(e.pointerId); sid = e.pointerId; stickMove(e); });
-            stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) stickMove(e); });
-            ['pointerup', 'pointercancel'].forEach((t) => stick.addEventListener(t, (e) => { if (e.pointerId === sid) stickEnd(); }));
-
-            // ---- kormány
-            const wheel = $('tWheel'); let wid = null, wAng = 0, wStart = 0, wBase = 0; const MAXW = 110 * Math.PI / 180;
-            const wA = (e) => { const r = wheel.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
-            wheel.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); wheel.setPointerCapture(e.pointerId); wid = e.pointerId; wStart = wA(e); wBase = wAng; });
-            wheel.addEventListener('pointermove', (e) => { if (e.pointerId !== wid) return; let d = wA(e) - wStart; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; wAng = clamp(wBase + d, -MAXW, MAXW); });
-            ['pointerup', 'pointercancel'].forEach((t) => wheel.addEventListener(t, (e) => { if (e.pointerId === wid) wid = null; }));
-
-            // ---- dőlésérzékelő (a kijelző síkjában forgatva, mint egy kormány)
-            let tiltOn = false;
-            function enableTilt() {
-              if (tiltOn) return; tiltOn = true;
-              const go = () => addEventListener('devicemotion', (e) => { const a = e.accelerationIncludingGravity; if (!a || a.x == null) return;
-                const ang = (screen.orientation && screen.orientation.angle) || window.orientation || 0, ax = a.x, ay = a.y; let th;
-                if (ang === 90) th = Math.atan2(ay, ax); else if (ang === 270 || ang === -90) th = Math.atan2(-ay, -ax); else if (ang === 180) th = Math.atan2(ax, -ay); else th = Math.atan2(-ax, ay);
-                TU.tiltRaw = th; });
-              if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') DeviceMotionEvent.requestPermission().then((r) => r === 'granted' && go()).catch(() => {}); else go();
-            }
-
-            // ---- kamera húzás (bárhol, ahol nem vezérlőelem van)
-            const cams = new Map();
-            addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('.ctl,button,input,select,#dialog,#phone,#bigmap,#garage,#pause,#settings,#menu')) return; if (!(G.mode === 'car' || G.mode === 'foot') || G.uiOpen) return; cams.set(e.pointerId, { x: e.clientX, y: e.clientY }); }, true);
-            addEventListener('pointermove', (e) => { const c = cams.get(e.pointerId); if (!c) return; const dx = (e.clientX - c.x) * 1.6, dy = (e.clientY - c.y) * 1.6; c.x = e.clientX; c.y = e.clientY;
-              if (G.playerVeh) Cam.mouse(dx, dy); else { Cam.fy += dx * 0.0028; Cam.fp = clamp(Cam.fp + dy * 0.0022, -0.4, 1.2); } }, true);
-            ['pointerup', 'pointercancel'].forEach((t) => addEventListener(t, (e) => cams.delete(e.pointerId), true));
-
-            // ---- Input.drive felülírása
-            const od = Input.drive.bind(Input);
-            Input.drive = function () {
-              const i = od(); if (G.mode !== 'car') return i;
-              if (TU.mode === 'stick') { if (TU.sy > 0.12) i.throttle = Math.max(i.throttle, TU.sy); if (TU.sy < -0.12) i.brake = Math.max(i.brake, -TU.sy); } else { if (TU.thr) i.throttle = 1; if (TU.brk) i.brake = 1; }
-              if (Math.abs(TU.steer) > 0.02) i.steer = TU.steer; if (TU.hb) i.handbrake = true; if (TU.nit) i.nitro = true; return i;
-            };
-
-            // ---- ciklus: kormány-visszaállás, dőlés, gyalog-WASD, láthatóság
-            let last = performance.now(), footKeys = false;
-            (function loop(t) {
-              const dt = Math.min(0.05, (t - last) / 1000); last = t;
-              if (wid === null) wAng *= Math.pow(0.0008, dt);
-              wheel.style.transform = `rotate(${wAng}rad)`; TU.wheelSteer = clamp(wAng / (MAXW * 0.85), -1, 1);
-              if (TU.tiltZero == null) TU.tiltZero = TU.tiltRaw; let th = TU.tiltRaw - TU.tiltZero; if (th > Math.PI) th -= 2 * Math.PI; if (th < -Math.PI) th += 2 * Math.PI;
-              let ts = (Math.abs(th) < 0.05 ? 0 : th - Math.sign(th) * 0.05) / 0.6; if (TU.invert) ts = -ts; TU.tiltSteer += (clamp(ts, -1, 1) - TU.tiltSteer) * Math.min(1, dt * 14);
-              TU.steer = TU.mode === 'wheel' ? TU.wheelSteer : TU.mode === 'stick' ? TU.sx : TU.tiltSteer;
-              if (G.mode === 'foot' && !G.uiOpen) { const k = G.keysDown; k.KeyW = TU.sy > 0.35; k.KeyS = TU.sy < -0.35; k.KeyD = TU.sx > 0.35; k.KeyA = TU.sx < -0.35; footKeys = true; }
-              else if (footKeys) { const k = G.keysDown; k.KeyW = k.KeyS = k.KeyA = k.KeyD = false; footKeys = false; }
-              requestAnimationFrame(loop);
-            })(last);
-            setInterval(() => {
-              const play = (G.mode === 'car' || G.mode === 'foot') && !G.uiOpen, b = document.body;
-              b.classList.toggle('tm-car', play && G.mode === 'car'); b.classList.toggle('tm-foot', play && G.mode === 'foot');
-              b.classList.toggle('tm-lc', !!G.lcOn);
-              if (!b.dataset.tm) setMode(TU.mode);
-              if (G.engine && !TU.scaled) { TU.scaled = true; try { G.engine.setHardwareScalingLevel(Math.max(1, (window.devicePixelRatio || 1) / 1.6)); } catch (e) {} }
-            }, 120);
-
-            // ---- teljes képernyő / tájolás / kilépés / vissza gomb
-            const cap = window.Capacitor;
-            document.addEventListener('pointerdown', function once() { document.removeEventListener('pointerdown', once);
-              if (!cap) { try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); } catch (e) {} }
-              try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch (e) {} });
-            document.addEventListener('contextmenu', (e) => e.preventDefault());
-            const AppP = cap && cap.Plugins && cap.Plugins.App;
-            const q = $('bQuit'); if (q) q.addEventListener('click', (e) => { if (AppP && AppP.exitApp) { e.stopImmediatePropagation(); AppP.exitApp(); } }, true);
-            if (AppP && AppP.addListener) AppP.addListener('backButton', () => { if (G.mode === 'menu') AppP.exitApp(); else press('Escape'); });
-            document.addEventListener('visibilitychange', () => { if (document.hidden && (G.mode === 'car' || G.mode === 'foot') && !G.uiOpen) press('Escape'); });
-          })();
-          __SL_EOF__
-          cat > app/touch.css <<'__SL_EOF__'
-          /* Street Legends – telefonos nézet (csak .touch alatt) */
-          .touch,.touch body{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
-          .touch #menu{overflow-y:auto}
-          .touch .mbox{width:min(360px,88vw);max-height:100%;overflow-y:auto;padding-bottom:8px}
-          .touch .logo{font-size:40px}.touch .logo span{font-size:32px}.touch .sub{font-size:12px}
-          .touch .mbox button{padding:11px 16px;font-size:17px;margin-bottom:8px}
-          .touch .help{display:none}
-          .touch #topleft{left:calc(10px + env(safe-area-inset-left,0px));top:calc(8px + env(safe-area-inset-top,0px));transform:scale(.52);transform-origin:top left}
-          .touch #topright{right:calc(160px + env(safe-area-inset-right,0px));top:calc(6px + env(safe-area-inset-top,0px));transform:scale(.72);transform-origin:top right}
-          .touch #speedoWrap{right:auto;left:50%;bottom:2px;transform:translateX(-50%) scale(.46);transform-origin:bottom center;opacity:.9}
-          .touch #keys,.touch #carStatus{display:none!important}
-          .touch #prompt{bottom:96px;font-size:15px;padding:6px 14px}
-          .touch #prompt kbd{display:none}
-          .touch #toasts{top:44px}
-          .touch #raceInfo{top:6px;font-size:15px;padding:5px 14px}
-          .touch #objective{min-width:180px;max-width:300px;padding:8px 12px}
-          .touch #pause .pbox,.touch #settings .pbox,.touch #garage,.touch #phone,.touch #dialog{max-height:100%;overflow-y:auto}
-
-          #tc{position:fixed;inset:0;z-index:60;pointer-events:none;display:none;font-family:inherit;
-            --sl:calc(16px + env(safe-area-inset-left,0px));--sr:calc(16px + env(safe-area-inset-right,0px));--sb:calc(14px + env(safe-area-inset-bottom,0px))}
-          .touch #tc{display:block}
-          :where(#tc) .ctl{position:absolute;display:none;pointer-events:auto;touch-action:none}
-          .tbtn{align-items:center;justify-content:center;flex-direction:column;border-radius:50%;background:rgba(18,20,28,.55);border:2px solid rgba(255,255,255,.35);color:#fff;font-weight:800;text-align:center;line-height:1;backdrop-filter:blur(3px)}
-          .tbtn.on{background:rgba(255,201,51,.55);border-color:#ffc933;transform:scale(.94)}
-          .tbtn small{font-size:9px;font-weight:600;opacity:.8;margin-top:2px}
-          .tbtn.big{width:84px;height:84px;font-size:13px}.tbtn.sm{width:42px;height:42px;font-size:14px}.tbtn.top{width:40px;height:40px;font-size:16px}
-          .tbtn.gas{width:96px;height:130px;border-radius:26px;right:var(--sr);bottom:var(--sb);background:rgba(60,200,110,.35);font-size:16px}
-          .tbtn.brk{width:84px;height:100px;border-radius:24px;right:calc(var(--sr) + 108px);bottom:var(--sb);background:rgba(230,70,70,.35);font-size:14px}
-          .tbtn.nit{right:calc(var(--sr) + 4px);bottom:calc(var(--sb) + 90px);background:rgba(80,160,255,.35)}
-          .tbtn.hb{right:calc(var(--sr) + 96px);bottom:var(--sb)}
-          .tbtn.jump{right:var(--sr);bottom:calc(var(--sb) + 8px)}
-          .tbtn.sprint{right:calc(var(--sr) + 96px);bottom:calc(var(--sb) + 4px)}
-          .tbtn.fire{right:calc(var(--sr) + 48px);bottom:calc(var(--sb) + 98px);background:rgba(230,70,70,.4)}
-          .tbtn.top{top:calc(8px + env(safe-area-inset-top,0px))}
-          .tbtn.pbtn{right:var(--sr)}.tbtn.mbtn{right:calc(var(--sr) + 48px)}.tbtn.tbtn2{right:calc(var(--sr) + 96px)}
-          .tbtn.fbtn{right:var(--sr);top:calc(58px + env(safe-area-inset-top,0px))}
-          .tbtn.ebtn{right:calc(var(--sr) + 48px);top:calc(58px + env(safe-area-inset-top,0px))}
-          .tbtn.hbtn{right:var(--sr);top:calc(104px + env(safe-area-inset-top,0px))}
-          .tbtn.qbtn{right:calc(var(--sr) + 48px);top:calc(104px + env(safe-area-inset-top,0px))}
-          .tbtn.lbtn{right:var(--sr);top:calc(150px + env(safe-area-inset-top,0px))}
-          .tbtn.vbtn{right:calc(var(--sr) + 48px);top:calc(150px + env(safe-area-inset-top,0px))}
-          .tbtn.rbtn{right:calc(var(--sr) + 96px);top:calc(104px + env(safe-area-inset-top,0px))}
-          .tstick{width:140px;height:140px;border-radius:50%;left:var(--sl);bottom:var(--sb);background:rgba(18,20,28,.4);border:2px solid rgba(255,255,255,.3)}
-          .tstick .knob{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px 0 0 -29px;border-radius:50%;background:rgba(255,255,255,.45);border:2px solid rgba(255,255,255,.7)}
-          .twheel{width:160px;height:160px;border-radius:50%;left:var(--sl);bottom:var(--sb);border:12px solid rgba(235,235,240,.55);background:rgba(18,20,28,.25);box-shadow:inset 0 0 0 2px rgba(0,0,0,.4)}
-          .twheel:before{content:"";position:absolute;left:50%;top:50%;width:112%;height:12px;margin:-6px 0 0 -56%;background:rgba(235,235,240,.5);border-radius:6px;transform:translateY(34%)}
-          .twheel .hub{position:absolute;left:50%;top:6px;width:14px;height:22px;margin-left:-7px;border-radius:5px;background:#ffc933}
-          .tmode{left:50%;transform:translateX(-50%);top:calc(6px + env(safe-area-inset-top,0px));padding:6px 14px;border-radius:16px;background:rgba(18,20,28,.55);border:1px solid rgba(255,255,255,.3);color:#fff;font-size:12px;font-weight:700;white-space:nowrap}
-          .tcal{left:calc(var(--sl) + 40px);bottom:calc(var(--sb) + 150px);padding:6px 12px;border-radius:14px;background:rgba(18,20,28,.55);border:1px solid rgba(255,255,255,.3);color:#fff;font-size:12px;font-weight:700}
-
-          /* láthatóság: autó */
-          .tm-car .tbtn.top,.tm-foot .tbtn.top{display:flex}
-          .tm-car .tbtn.fbtn,.tm-car .tbtn.ebtn,.tm-car .tbtn.hbtn,.tm-car .tbtn.lbtn,.tm-car .tbtn.vbtn,.tm-c
-
-run: gh release upload "$TAG" street-legends.apk --repo "$GITHUB_REPOSITORY" --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: street-legends-apk
+          path: street-legends.apk
+          
